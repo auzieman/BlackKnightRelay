@@ -1,6 +1,8 @@
 import contextlib
 import io
 import json
+import subprocess
+import sys
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -118,6 +120,44 @@ class RelayTest(unittest.TestCase):
         req = Request(self.relay.url + "/v1/chat/completions", data=json.dumps(body).encode())
         with urlopen(req, timeout=5) as response:
             self.assertEqual(response.headers.get_content_type(), "text/event-stream")
+            self.assertEqual(response.headers["X-Relay-Chunks"], "0")
             self.assertEqual(response.read(), b'data: {"choices":[]}\n\ndata: [DONE]\n\n')
         self.assertFalse(self.a.calls)
         self.assertEqual(len(self.b.calls), 1)
+
+    def test_check_cli(self):
+        command = [sys.executable, "arena.py", "--port", str(self.relay.server_port), "--check"]
+        result = subprocess.run(command, timeout=10, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("context=4096", result.stdout)
+        self.assertIn("context=1600", result.stdout)
+        self.assertNotIn("short result", result.stdout)
+        self.assertEqual([len(self.a.calls), len(self.b.calls)], [1, 1])
+        result = subprocess.run(command + ["missing", "peer"], timeout=10,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unknown alias", result.stdout)
+        self.assertIn("PASS", result.stdout)
+        self.assertEqual([len(self.a.calls), len(self.b.calls)], [1, 2])
+
+    def test_compaction_headers(self):
+        messages = [{"role": "user", "content": "old " * 500},
+                    {"role": "user", "content": "current"}]
+        data = json.dumps({"model": "peer", "messages": messages}).encode()
+        with urlopen(self.relay.url + "/v1/chat/completions", data, timeout=5) as r:
+            h = r.headers
+            self.assertGreater(int(h["X-Relay-Original"]), int(h["X-Relay-Budget"]))
+            self.assertLessEqual(int(h["X-Relay-Final"]), int(h["X-Relay-Budget"]))
+            self.assertGreater(int(h["X-Relay-Chunks"]), 0)
+            self.assertEqual(h["X-Relay-DroppedTools"], "0")
+        self.assertEqual(self.b.calls[-1]["messages"][-1], messages[-1])
+
+    def test_unavailable_route_does_not_stop_checks(self):
+        self.a.shutdown()
+        self.a.server_close()
+        result = subprocess.run([sys.executable, "arena.py", "--port",
+                                 str(self.relay.server_port), "--check", router.MODEL, "peer"],
+                                timeout=10, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("HTTP 502", result.stdout)
+        self.assertIn("PASS 'peer'", result.stdout)

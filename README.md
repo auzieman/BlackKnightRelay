@@ -80,6 +80,7 @@ In a second terminal in this directory, run
 
 ```sh
 curl -s http://127.0.0.1:18181/v1/models
+python arena.py --port 18181 --check r730-agent reviewer
 python arena.py --port 18181 r730-agent reviewer
 ```
 
@@ -90,6 +91,22 @@ Arena sends the same single-line prompt to both configured endpoints sequentiall
 Try the [sample rounds and scoring key](.agents/skills/relay-review/prompts.md). See [review workflow](.agents/skills/relay-review/SKILL.md) and [engineering rules](AGENTS.md). Stop the experimental process with Ctrl-C.
 
 Protected system, developer and active user messages remain verbatim. Oversized active tool results are considered largest first. If the assembled request cannot fit, Relay returns HTTP 400.
+
+### Check routes before a comparison
+
+With Relay running, use `python arena.py --port 18181 --check` to test every advertised route, or append selected aliases. Use port 18180 for the default listener. This runs one short, non-streaming completion per distinct known alias, sequentially. The test uses a fixed synthetic prompt and requests up to 32 output tokens. It prints timing and token counts without printing the answer. A failed route produces a nonzero exit after the remaining checks.
+
+A pass means the route returned nonempty text. It cannot establish response quality, model uniqueness or the backend's actual maximum context. The reported context is Relay's configured per-slot value. A question mark means the server omitted a diagnostic header. The probe's input budget is usually larger than a regular chat's because it reserves fewer output tokens.
+
+To inspect a normal streaming request, run this from a second terminal with the example server above.
+
+```sh
+curl -sS -iN http://127.0.0.1:18181/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"reviewer","stream":true,"messages":[{"role":"user","content":"Reply with ready."}]}'
+```
+
+Successful completions include numeric response headers. Compare `X-Relay-Original` and `X-Relay-Final` with `X-Relay-Budget` to see whether the input needed reduction. `X-Relay-Context` gives the configured slot size, `X-Relay-Chunks` counts summary chunks processed, and `X-Relay-DroppedTools` counts removed tool definitions. If protected input cannot fit, the HTTP 400 message includes its size and budget.
 
 ## Architecture Overview
 

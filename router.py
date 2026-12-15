@@ -132,7 +132,7 @@ def chunk_graph(backend):
     return graph.compile()
 
 
-def fit_request(backend, graph, body, output_tokens):
+def fit_request(backend, graph, body, output_tokens, stats=None):
     body = dict(body)
     messages = body["messages"]
     if not messages or any(not isinstance(msg, dict) or "role" not in msg for msg in messages):
@@ -153,6 +153,10 @@ def fit_request(backend, graph, body, output_tokens):
              len(messages), sum(msg["role"] == "tool" for msg in messages), len(body.get("tools") or []))
     budget = backend.context - body["max_tokens"] - PROMPT_MARGIN
     original_tokens = backend.count(body)
+    if stats is None:
+        stats = {}
+    stats.update(Context=backend.context, Budget=budget, Original=original_tokens,
+                 Final=original_tokens, Chunks=0, DroppedTools=0)
     if original_tokens <= budget:
         LOG.info("Forwarding %d prompt tokens", original_tokens)
         return body
@@ -216,8 +220,10 @@ def fit_request(backend, graph, body, output_tokens):
         if backend.count(dict(compact, messages=fixed + candidate)) < before:
             active = candidate
             compact["messages"] = fixed + active
-    if backend.count(compact) > budget:
-        raise ValueError("Protected instructions and active turn exceed budget. "
+    active_tokens = backend.count(compact)
+    if active_tokens > budget:
+        raise ValueError(f"Protected instructions and active turn exceed budget "
+                         f"({active_tokens} tokens, limit {budget}). "
                          "Shorten input or increase per-slot context.")
     if older:
         evidence = {
@@ -228,7 +234,9 @@ def fit_request(backend, graph, body, output_tokens):
         compact["messages"] = fixed + [evidence] + active
     final_tokens = backend.count(compact)
     if final_tokens > budget:
-        raise ValueError("Assembled prompt exceeds the backend context budget")
+        raise ValueError(f"Assembled prompt exceeds budget ({final_tokens} tokens, limit {budget})")
+    stats.update(Final=final_tokens, Chunks=chunk_count,
+                 DroppedTools=len(body.get("tools") or []) - len(compact.get("tools") or []))
     LOG.info("Reduced %d to %d prompt tokens in %d chunks", original_tokens, final_tokens, chunk_count)
     return compact
 
@@ -272,9 +280,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(alias, str) or (len(routes) > 1 and alias not in routes):
                     raise ValueError("Unknown model alias. See /v1/models")
                 backend, graph = routes.get(alias, routes[MODEL])
-                body = fit_request(backend, graph, body, self.server.output_tokens)
+                stats = {}
+                body = fit_request(backend, graph, body, self.server.output_tokens, stats)
                 with backend.request("/v1/chat/completions", body) as response:
                     self.send_response(200)
+                    for key, value in stats.items():
+                        self.send_header("X-Relay-" + key, str(value))
                     default_type = "text/event-stream" if body.get("stream") else "application/json"
                     self.send_header("Content-Type", response.headers.get("Content-Type", default_type))
                     self.end_headers()
