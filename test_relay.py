@@ -30,6 +30,12 @@ class Fake(BaseHTTPRequestHandler):
         if self.path == "/tokenize":
             return self.reply({"tokens": [0] * len(data["content"])})
         self.server.calls.append(data)
+        if data.get("stream"):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(b'data: {"choices":[]}\n\ndata: [DONE]\n\n')
+            return
         self.reply({"choices": [{"message": {"content": "short result"}}]})
 
 
@@ -105,3 +111,13 @@ class RelayTest(unittest.TestCase):
                 {"role": "user", "content": "x" * 1900}]})
         self.assertEqual(error.exception.code, 400)
         self.assertFalse(self.b.calls)
+
+    def test_stream(self):
+        body = {"model": "peer", "stream": True,
+                "messages": [{"role": "user", "content": "hello"}]}
+        req = Request(self.relay.url + "/v1/chat/completions", data=json.dumps(body).encode())
+        with urlopen(req, timeout=5) as response:
+            self.assertEqual(response.headers.get_content_type(), "text/event-stream")
+            self.assertEqual(response.read(), b'data: {"choices":[]}\n\ndata: [DONE]\n\n')
+        self.assertFalse(self.a.calls)
+        self.assertEqual(len(self.b.calls), 1)

@@ -3,3 +3,10 @@ __pycache__/
 .env
 .relay/
 *.sqlite*
+.env.*
+!.env.example
+*.gguf
+*.pem
+*.key
+*.db
+*.log

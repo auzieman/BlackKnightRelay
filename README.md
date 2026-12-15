@@ -1,6 +1,22 @@
 # BlackKnight Relay
 
-Standalone development preview derived from [the arena branch](https://github.com/auzieman/BlackKnightController-modules/tree/4aa0a30945dbbbcda93df4d09a8a8023e4eb89a3/blackknight-relay). Run from this repository root. BKC is optional.
+**Development preview · Python 3.11+ · [GPLv3](LICENSE)**
+
+BlackKnight Relay sits between your coding client and local llama.cpp servers. It checks whether a conversation fits the selected model, compresses older context when necessary and streams the answer back to the client. Use it independently or with BlackKnight Controller.
+
+| Goal | Start here |
+| --- | --- |
+| Try Relay without a model | Run the offline examples below |
+| Connect a coding client | [Local inference](#local-inference) or [Docker Compose](#install-with-docker-compose) |
+| Choose between two models | [Blind arena](#experimental-model-chooser-and-blind-arena) |
+| Help test Relay | [Contributing](CONTRIBUTING.md) · [Roadmap](docs/ROADMAP.md) · [Security](SECURITY.md) |
+
+## Get the source
+
+```sh
+git clone https://github.com/auzieman/BlackKnightRelay.git
+cd BlackKnightRelay
+```
 
 ## Offline experiments
 
@@ -21,6 +37,8 @@ Copy a profile to change project and thresholds. Remove an extension key to disa
 ## Development
 
 ```sh
+python -m venv .venv
+. .venv/bin/activate
 python -m pip install -r requirements.txt
 python -m unittest -v
 ```
@@ -29,13 +47,21 @@ Next milestones are a worker adapter for ticket notes, human approval receipts a
 
 ## Local inference
 
+After the development setup, start a [llama.cpp server](docs/llama-cpp-setup.md). For an existing server on port 8088 with 8192 tokens per slot, run
 
-Run local coding chat in stock **Zed** (or any OpenAI Chat Completions client) against a local `llama.cpp` server without blowing past the model's context window.
+```sh
+python router.py --backend http://127.0.0.1:8088 --context 8192
+```
 
-Relay counts exact prompt tokens via `llama.cpp`'s `/apply-template` and `/tokenize` endpoints:
-- **Fits in budget:** normalizes model and generation settings, skips compaction and streams the reply untouched.
-- **Exceeds budget:** runs a deterministic **LangGraph** chunking pass (`router.py`) that preserves the active user turn and tool-call IDs, ranks and trims oversized tool schema sets, summarizes older conversation slices into a compact carry-forward evidence record, and reserves room for the streamed completion.
+In another terminal, activate the same environment and check the connection. The smoke test asks the selected model for a short response.
 
+```sh
+. .venv/bin/activate
+curl -fsS http://127.0.0.1:18180/v1/models
+python router.py --smoke-test
+```
+
+Point a text Chat Completions client at `http://127.0.0.1:18180/v1` and select `r730-agent`. Keep the unauthenticated listener on loopback. The default completion cap is 768 tokens. Adjust it with `--output-tokens` when starting the router.
 
 ## Experimental model chooser and blind arena
 
@@ -163,7 +189,9 @@ python router.py --zed-settings --context 16384
 python router.py --install-zed ~/.config/zed/settings.json --context 16384
 ```
 
-## Install with BlackKnightController (BKC)
+## Optional BlackKnight Controller integration
+
+The [pipeline definition](pipeline.json) is a candidate. This example assumes your controller has registered the pipeline and its installation action.
 
 ```sh
 bkc-cli trigger-pipeline --pipeline-id blackknight-relay \
@@ -177,8 +205,12 @@ For managed mode, pass `install_mode=managed` and `model_file=/absolute/path/to/
 ## Security & Context Notes
 
 - `Backend` enforces plain HTTP private LAN/loopback origins only (no redirects, no proxies, no public internet SSRF targets).
-- Logs token/chunk counts only — retains zero prompt or transcript data on disk.
+- The router logs request metadata and counts. The offline handoff command persists plaintext notes. See [storage and network boundaries](SECURITY.md).
 - Compacted summaries can lose fine-grained detail across very long threads; reattach exact source files when making precision edits.
+
+## Origins
+
+Relay grew out of the [BlackKnight Controller modules project](https://github.com/auzieman/BlackKnightController-modules/tree/4aa0a30945dbbbcda93df4d09a8a8023e4eb89a3/blackknight-relay).
 
 ## License
 
