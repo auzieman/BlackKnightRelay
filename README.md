@@ -179,3 +179,9 @@ For managed mode, pass `install_mode=managed` and `model_file=/absolute/path/to/
 - `Backend` enforces plain HTTP private LAN/loopback origins only (no redirects, no proxies, no public internet SSRF targets).
 - Logs token/chunk counts only — retains zero prompt or transcript data on disk.
 - Compacted summaries can lose fine-grained detail across very long threads; reattach exact source files when making precision edits.
+
+## License
+
+BlackKnight Relay is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). This covers the project's source code, documentation, prompts, skills, configuration, examples and tests. Third-party dependencies retain their own licenses.
+
+BlackKnight Relay is distributed without warranty. See the [full license](LICENSE) for details.
