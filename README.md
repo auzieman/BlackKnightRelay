@@ -63,6 +63,27 @@ python router.py --smoke-test
 
 Point a text Chat Completions client at `http://127.0.0.1:18180/v1` and select `r730-agent`. Keep the unauthenticated listener on loopback. The default completion cap is 768 tokens. Adjust it with `--output-tokens` when starting the router.
 
+For CPU-only and GPU-assisted Qwen4 runs, see [Run Qwen4 through Relay](docs/qwen4.md).
+
+## Optional request directives
+
+Start Relay with `--directives` to recognize a control line at the start of the
+most recent plain-text user message. Clients still use the standard Chat
+Completions endpoint and stream. On a separate listener where `qwen4` is a
+configured alias, a request can begin with:
+
+```text
+::route=qwen4 mode=triage
+Inspect this build failure and identify the missing evidence.
+```
+
+`::triage` applies the same evidence-review mode without selecting an alias.
+The tagged mode supplies a read-only triage instruction and suppresses tool
+definitions for that completion. Relay removes the control line before tokenizing
+and preserves the rest of the message. Tags appearing later in the prompt, in
+older turns, or in tool results remain ordinary text. Unknown directives return
+HTTP 400. A directive cannot configure a backend or start a build.
+
 ## Experimental model chooser and blind arena
 
 From this directory, use two already running llama.cpp servers. Replace the ports and contexts with your effective per-slot values. Both servers must be reachable at startup. This example uses host Python, so the existing Compose deployment can stay on 18180.

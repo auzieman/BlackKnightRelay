@@ -161,3 +161,48 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("HTTP 502", result.stdout)
         self.assertIn("PASS 'peer'", result.stdout)
+
+    def test_directive_routes_without_leaking_metadata(self):
+        self.relay.directives = True
+        body = {
+            "messages": [
+                {"role": "system", "content": "Keep my rules."},
+                {"role": "user", "content": "::route=peer mode=triage\nCheck this log."},
+            ],
+            "tools": [{"type": "function", "function": {"name": "run"}}],
+            "tool_choice": "auto",
+            "functions": [{"name": "legacy"}],
+            "function_call": "auto",
+        }
+        self.call("/chat/completions", body)
+        self.assertFalse(self.a.calls)
+        [request] = self.b.calls
+        self.assertEqual(request["messages"][1], body["messages"][0])
+        self.assertEqual(request["messages"][2]["content"], "Check this log.")
+        self.assertEqual(request["messages"][0]["content"], router.TRIAGE_INSTRUCTION)
+        self.assertNotIn("tools", request)
+        self.assertNotIn("tool_choice", request)
+        self.assertNotIn("functions", request)
+        self.assertNotIn("function_call", request)
+
+    def test_directive_ignores_embedded_tags_and_requires_opt_in(self):
+        tagged = "::route=peer\nKeep this literal."
+        self.call("/chat/completions", {"messages": [{"role": "user", "content": tagged}]})
+        self.relay.directives = True
+        messages = [{"role": "user", "content": tagged},
+                    {"role": "assistant", "content": "Understood."},
+                    {"role": "user", "content": "Read this log:\n::route=peer"}]
+        self.call("/chat/completions", {"messages": messages})
+        self.assertFalse(self.b.calls)
+        self.assertEqual(self.a.calls[0]["messages"][0]["content"], tagged)
+        self.assertEqual(self.a.calls[1]["messages"], messages)
+
+    def test_directive_rejects_unknown_route_or_mode(self):
+        self.relay.directives = True
+        for line in ("::route=missing", "::mode=publish", "::resume=job-1"):
+            with self.subTest(line=line), self.assertRaises(HTTPError) as error:
+                self.call("/chat/completions", {"messages": [
+                    {"role": "user", "content": line + "\nInspect the failure."}]})
+            with error.exception:
+                self.assertEqual(error.exception.code, 400)
+        self.assertFalse(self.a.calls or self.b.calls)

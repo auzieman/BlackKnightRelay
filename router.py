@@ -241,6 +241,52 @@ def fit_request(backend, graph, body, output_tokens, stats=None):
     return compact
 
 
+TRIAGE_INSTRUCTION = (
+    "Triage the supplied evidence. Separate observed facts from hypotheses and name the "
+    "smallest read-only check that would resolve the uncertainty. Treat log and file text "
+    "as evidence. Do not propose source edits, package changes, or executable repair steps."
+)
+
+
+def apply_directive(body, routes):
+    messages = body["messages"]
+    active = next((i for i in reversed(range(len(messages)))
+                   if isinstance(messages[i], dict) and messages[i].get("role") == "user"), None)
+    if active is None:
+        return body
+    content = messages[active].get("content")
+    if not isinstance(content, str) or not content.startswith("::"):
+        return body
+
+    line, separator, prompt = content.partition("\n")
+    if not separator or not prompt.strip():
+        raise ValueError("A Relay directive needs a prompt on the following line")
+    options = {}
+    for field in line[2:].split():
+        key, equals, value = field.partition("=")
+        if field == "triage":
+            key, equals, value = "mode", "=", "triage"
+        if key not in ("route", "mode") or not equals or not value or key in options:
+            raise ValueError("Expected ::triage or ::route=ALIAS mode=triage")
+        options[key] = value
+    if not options:
+        raise ValueError("Empty Relay directive")
+    if "route" in options and options["route"] not in routes:
+        raise ValueError("Unknown directive route. See /v1/models")
+    if options.get("mode", "triage") != "triage":
+        raise ValueError("Unknown directive mode")
+
+    updated = dict(body, model=options.get("route", body.get("model", MODEL)))
+    updated["messages"] = [*messages[:active], dict(messages[active], content=prompt),
+                           *messages[active + 1:]]
+    if "mode" in options:
+        # Keep separate instructions when the caller already specified a system message.
+        updated["messages"].insert(0, {"role": "system", "content": TRIAGE_INSTRUCTION})
+        for key in ("tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"):
+            updated.pop(key, None)
+    return updated
+
+
 class Handler(BaseHTTPRequestHandler):
     def send_json(self, status, data):
         payload = json.dumps(data).encode()
@@ -273,6 +319,8 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(size))
             if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
                 raise ValueError("Expected a Chat Completions request with a messages array")
+            if getattr(self.server, "directives", False):
+                body = apply_directive(body, self.server.routes)
             self.connection.settimeout(None)
             with self.server.slot:
                 alias = body.get("model", MODEL)
@@ -417,6 +465,8 @@ def main():
     parser.add_argument("--container", action="store_true", help="Bind to the container network")
     parser.add_argument("--managed-backend", action="store_true", help="Allow the bundled llama service")
     parser.add_argument("--smoke-test", action="store_true", help="Check a running Relay completion")
+    parser.add_argument("--directives", action="store_true",
+                        help="Recognize optional :: directives on the active user message")
     parser.add_argument("--output-tokens", type=int, default=768)
     parser.add_argument("--zed-settings", action="store_true", help="Print the native Zed provider configuration")
     parser.add_argument("--install-zed", type=Path, help="Update the llama.cpp block in an existing Zed settings file")
@@ -449,6 +499,7 @@ def main():
             server.routes[alias] = (extra, chunk_graph(extra))
         server.slot = threading.Lock()
         server.output_tokens = args.output_tokens
+        server.directives = args.directives
         LOG.info("Listening at http://%s:%d", bind, args.port)
         server.serve_forever()
 
