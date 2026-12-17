@@ -8,6 +8,7 @@ BlackKnight Relay sits between your coding client and local llama.cpp servers. I
 | --- | --- |
 | Try Relay without a model | Run the offline examples below |
 | Connect a coding client | [Local inference](#local-inference) or [Docker Compose](#install-with-docker-compose) |
+| See Relay used in VS Code | [Flask examples](#flask-examples) |
 | Choose between two models | [Blind arena](#experimental-model-chooser-and-blind-arena) |
 | Help test Relay | [Contributing](CONTRIBUTING.md) · [Roadmap](docs/ROADMAP.md) · [Security](SECURITY.md) |
 
@@ -64,6 +65,16 @@ python router.py --smoke-test
 Point a text Chat Completions client at `http://127.0.0.1:18180/v1` and select `r730-agent`. Keep the unauthenticated listener on loopback. The default completion cap is 768 tokens. Adjust it with `--output-tokens` when starting the router.
 
 For CPU-only and GPU-assisted Qwen4 runs, see [Run Qwen4 through Relay](docs/qwen4.md).
+
+## Flask examples
+
+Two lab projects used Qwen4 through Relay. The microblog established the
+scripted workflow. The rental demo reused it and added a booking module built
+with VS Code and Cline.
+
+| [Microblog build story](docs/flask-examples.md#microblog) | [Rental booking build story](docs/flask-examples.md#rental-booking) |
+| --- | --- |
+| ![Flask microblog homepage with a list of posts](docs/images/flask-examples/microblog-index.jpg) | ![Flask rental homepage with a photo banner and property tiles](docs/images/flask-examples/rental-forty-index.jpg) |
 
 ## Optional request directives
 
@@ -133,33 +144,42 @@ Successful completions include numeric response headers. Compare `X-Relay-Origin
 
 ```mermaid
 flowchart LR
-    Zed["Zed / OpenAI Client (llama.cpp provider)"] -->|"/v1/models, /props, /v1/chat/completions"| Relay["BlackKnight Relay router.py (:18180)"]
-    CLI["CLI Tools (e.g. port-monkey)"] -->|"/v1/chat/completions"| Relay
-    Relay -->|"/apply-template and /tokenize"| Llama["llama-server (:8080, -c 32768 -np 2 = 16K/slot)"]
-    Relay -->|"Chunk summaries and final prompt"| Llama
-    Llama -->|"SSE token stream"| Relay
-    Relay -->|"SSE token stream"| Zed
+    Zed["Zed or another OpenAI-compatible editor"] -->|"Chat Completions request with optional directive"| Relay
+    Monkey["Port Monkey"] -->|"One Chat Completions request per triage part"| Relay
+    Relay["BlackKnight Relay"] --> Select["Resolve configured model alias"]
+    Select --> Budget["Count and fit prompt on selected backend"]
+    Budget --> Llama["Selected llama.cpp server"]
+    Llama -->|"Completion or SSE stream"| Relay
+    Relay -->|"Standard Chat Completions response"| Zed
+    Relay -->|"Structured triage part"| Monkey
+    Monkey --> Report["Validate evidence quote, save parts, assemble report"]
 ```
+
+Relay also serves `/v1/models` and `/props` for model discovery. Port Monkey
+owns section retries and report assembly.
 
 ## How `router.py` Fits Oversized Prompts
 
 ```mermaid
 flowchart TD
-    In["Incoming /v1/chat/completions"] --> Count["Count exact tokens via /apply-template + /tokenize"]
-    Count --> Check{"prompt_tokens <= context - max_tokens - margin?"}
-    Check -- "Yes (fast path)" --> Forward["Forward normalized request and stream reply directly"]
-    Check -- "No (oversized)" --> Split["Split into fixed system, older history, and active turn"]
-    Split --> Tools{"Tools push over budget?"}
-    Tools -- "Yes" --> Rank["Rank tools by tool_choice, task overlap, and read helpers (keep up to 4)"]
-    Tools -- "No" --> Active
-    Rank --> Active{"Need to shrink active tool results?"}
-    Active -- "Yes" --> CompAct["Summarize large outputs via LangGraph chunk loop (preserve tool_call_id)"]
-    Active -- "No" --> Older
-    CompAct --> Older{"Older turns present?"}
-    Older -- "Yes" --> CompOld["LangGraph chunk loop (binary-fit slices into carry-forward record)"]
-    Older -- "No" --> Reverify
-    CompOld --> Reverify["Re-count assembled prompt against slot budget"]
-    Reverify --> Stream["Forward compact prompt and stream reply to client"]
+    In["Chat Completions request"] --> Tag{"Directives enabled and active message tagged?"}
+    Tag -- Yes --> Validate{"Valid mode and configured alias?"}
+    Validate -- No --> Reject["HTTP 400"]
+    Validate -- Yes --> Control["Remove control line and set route or triage mode"]
+    Tag -- No --> Select["Select backend"]
+    Control --> Select
+    Select --> Count["Count via selected backend's template and tokenizer"]
+    Count --> Check{"Prompt fits after output reserve and margin?"}
+    Check -- Yes --> Forward["Forward request and return completion or stream"]
+    Check -- No --> Split["Split protected instructions, older history, and active turn"]
+    Split --> Tools["Trim tool schemas if needed"]
+    Tools --> Active["Summarize large active tool results and retain tool call IDs"]
+    Active --> Protected{"Protected content and active turn fit?"}
+    Protected -- No --> Reject
+    Protected -- Yes --> Older["Summarize older history when present"]
+    Older --> Reverify{"Recounted prompt fits?"}
+    Reverify -- No --> Reject
+    Reverify -- Yes --> Forward
 ```
 
 1. **Exact token budgeting:** Calls `llama-server`'s `/apply-template` + `/tokenize` rather than guessing character ratios.
